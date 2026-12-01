@@ -55,7 +55,19 @@ def test_engine_and_imports_untouched_by_t35_1():
     root = Path(app_pkg.__file__).resolve().parent
     runner = (root / "services/reporting_bcm_sm/engine/runner.py").read_text(encoding="utf-8")
     imports = (root / "services/reporting_bcm_sm/import_service.py").read_text(encoding="utf-8")
-    assert "A_VALIDER" in runner or "ACTIVE" in runner
+    ctrl = (root / "services/reporting_bcm_sm/control_service.py").read_text(encoding="utf-8")
+    # Le moteur calcule et clôt le statut de campagne. Il ne porte pas le cycle de vie des correspondances.
+    assert 'campaign.status = "CALCULEE"' in runner
+    assert "lifecycle_status" not in runner
+    assert "is_active_in_run=False" in runner
+    assert '"ecart_active": False' in runner
+    assert '"can_finalize_regulatory": False' in runner
+    # Politique A_VALIDER / ACTIVE : control_service, pas le moteur.
+    assert 'r.lifecycle_status == "A_VALIDER"' in ctrl
+    assert 'r.lifecycle_status == "ACTIVE"' in ctrl
+    d01 = ctrl.split('code="D01_MAPPING"', 1)[1].split('code="D02_ECART"', 1)[0]
+    assert 'severity="BLOCKING"' in d01
+    assert "Aucune activation automatique." in d01
     assert "IMPORT_COND_DEPRECATED" in imports
     # T3.5-1 ne doit pas activer mapping / ECART
     camp = (root / "services/reporting_bcm_sm/campaign_service.py").read_text(encoding="utf-8")

@@ -28,7 +28,8 @@ x-backend-env: &backend-env
   APP_DEBUG: "false"
   APP_VERSION: ${BEA_VERSION}
   GIT_SHA: ${GIT_SHA:-unknown}
-  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-bea_digital_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-bea_digital}
+  # Connexion applicative (backend/worker) : rôle limité bea_app — distinct de POSTGRES_USER (admin conteneur).
+  DATABASE_URL: postgresql+asyncpg://${BEA_APP_DB_USER:-bea_app}:${BEA_APP_DB_PASSWORD:?BEA_APP_DB_PASSWORD manquant}@postgres:5432/${POSTGRES_DB:-bea_digital}
   DATABASE_SSL: ${DATABASE_SSL:-false}
   SKIP_MIGRATIONS: "1"
   # Proxys autorisés à transmettre l'IP cliente : conteneur frontend + passerelle du reverse proxy

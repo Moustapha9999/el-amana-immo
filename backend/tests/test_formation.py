@@ -397,7 +397,9 @@ async def test_import_excel_analyse_et_confirmation(db):
     ctx = await _ctx(db)
     imp = FormationImportService(db, ctx)
     suffixe = uuid.uuid4().hex[:6].upper()
-    res = await imp.analyser(_classeur_historique(suffixe), "Suivi des formations.xlsx")
+    # Openpyxl horodate docProps/core.xml : une seconde génération n'a pas le même SHA-256.
+    classeur = _classeur_historique(suffixe)
+    res = await imp.analyser(classeur, "Suivi des formations.xlsx")
     a = res["analyse"]
     assert a["ligne_entete"] == 3 and a["stats"]["lignes_ignorees"] == 1
     assert a["stats"]["sessions"] == 1
@@ -427,7 +429,7 @@ async def test_import_excel_analyse_et_confirmation(db):
     assert len(detail["formateurs"]) == 2 and len(detail["themes"]) == 2
 
     # Ré-import du même fichier : signalé, puis idempotent si forcé.
-    res2 = await imp.analyser(_classeur_historique(suffixe), "Suivi des formations.xlsx")
+    res2 = await imp.analyser(classeur, "Suivi des formations.xlsx")
     assert res2["analyse"]["deja_importe"]
     with pytest.raises(HTTPException):
         await imp.confirmer(uuid.UUID(res2["id"]), {"verification_noms": True})

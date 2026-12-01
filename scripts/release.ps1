@@ -35,8 +35,24 @@ Etape "Contrôles Git"
 git diff --quiet HEAD -- backend frontend deployment docs database docker-compose.yml
 if ($LASTEXITCODE -ne 0) { Echec "modifications non commitées dans le code : commiter avant de livrer" }
 if (-not $SansTag -and (git tag -l $Version)) { Echec "le tag $Version existe déjà" }
-$sha = (git rev-parse --short HEAD).Trim()
-$branche = (git branch --show-current).Trim()
+$shaRaw = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $null -eq $shaRaw -or [string]::IsNullOrWhiteSpace([string]$shaRaw)) {
+  Echec "commit HEAD introuvable"
+}
+$sha = ([string]$shaRaw).Trim()
+$branche = ''
+$brancheRaw = git branch --show-current
+if ($null -ne $brancheRaw -and -not [string]::IsNullOrWhiteSpace([string]$brancheRaw)) {
+  $branche = ([string]$brancheRaw).Trim()
+}
+if ([string]::IsNullOrWhiteSpace($branche)) {
+  $sourceBranch = $env:BEA_RELEASE_SOURCE_BRANCH
+  if ($null -ne $sourceBranch -and -not [string]::IsNullOrWhiteSpace([string]$sourceBranch)) {
+    $branche = ([string]$sourceBranch).Trim()
+  } else {
+    $branche = 'DETACHED'
+  }
+}
 Write-Host "Commit $sha (branche $branche)"
 
 Etape "Contrôle de l'API (import de l'application)"
@@ -56,28 +72,61 @@ if ($Tests) {
   $u = docker exec bea-backend printenv DATABASE_URL
   $env:DATABASE_URL = ($u -replace '@postgres:5432/[^/?]+', '@localhost:5432/bea_digital_test')
   Push-Location backend
-  & .\.venv\Scripts\python.exe -m pytest tests -q -p no:warnings
-  $rc = $LASTEXITCODE
-  Pop-Location
-  Remove-Item Env:DATABASE_URL
-  if ($rc -ne 0) {
-    Write-Host "Des tests échouent : vérifier qu'il s'agit uniquement d'échecs connus avant de livrer." -ForegroundColor Yellow
-    $r = Read-Host "Continuer quand même ? (oui/non)"
-    if ($r -ne 'oui') { Echec "livraison interrompue" }
+  $eapPytest = $ErrorActionPreference
+  $rc = 1
+  try {
+    # Un RuntimeWarning pytest sur stderr ne doit pas devenir une erreur terminante.
+    $ErrorActionPreference = 'Continue'
+    & .\.venv\Scripts\python.exe -m pytest tests -q -p no:warnings
+    $rc = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $eapPytest
+    Pop-Location
+    Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
   }
+  if ($rc -ne 0) { Echec "tests en échec (code $rc) : packaging interrompu" }
 }
 
 $imgBe = "bea-digital/backend:$Version"
 $imgFe = "bea-digital/frontend:$Version"
 
 Etape "Construction des images $Version"
-docker build --pull --build-arg "APP_VERSION=$Version" --build-arg "GIT_SHA=$sha" -t $imgBe backend
-if ($LASTEXITCODE -ne 0) { Echec "construction backend" }
-docker build --pull -t $imgFe frontend
-if ($LASTEXITCODE -ne 0) { Echec "construction frontend (build Angular production)" }
+$eapDocker = $ErrorActionPreference
+$rc = 1
+try {
+  # La progression Docker sur stderr ne doit pas devenir une erreur terminante.
+  $ErrorActionPreference = 'Continue'
+  docker build --pull --build-arg "APP_VERSION=$Version" --build-arg "GIT_SHA=$sha" -t $imgBe backend
+  $rc = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $eapDocker
+}
+if ($rc -ne 0) { Echec "construction backend (code $rc)" }
+Write-Host "docker build backend : code $rc"
 
-$v = docker run --rm --entrypoint python $imgBe -c "import os; print(os.environ.get('APP_VERSION'))"
-if ($v.Trim() -ne $Version) { Echec "l'image backend annonce '$v' au lieu de $Version" }
+$rc = 1
+try {
+  $ErrorActionPreference = 'Continue'
+  docker build --pull -t $imgFe frontend
+  $rc = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $eapDocker
+}
+if ($rc -ne 0) { Echec "construction frontend (build Angular production) (code $rc)" }
+Write-Host "docker build frontend : code $rc"
+
+$v = $null
+$rc = 1
+try {
+  $ErrorActionPreference = 'Continue'
+  $v = docker run --rm --entrypoint python $imgBe -c "import os; print(os.environ.get('APP_VERSION'))"
+  $rc = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $eapDocker
+}
+if ($rc -ne 0) { Echec "vérification de version de l'image backend (code $rc)" }
+Write-Host "docker run backend APP_VERSION : code $rc"
+if ($null -eq $v -or ([string]$v).Trim() -ne $Version) { Echec "l'image backend annonce '$v' au lieu de $Version" }
 
 $out = "dist\releases\$Version"
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -85,16 +134,40 @@ New-Item -ItemType Directory -Force $out | Out-Null
 if (-not $SansArchive) {
   Etape "Images tierces (postgres:17, redis:7-alpine)"
   foreach ($i in 'postgres:17', 'redis:7-alpine') {
-    docker pull $i
-    if ($LASTEXITCODE -ne 0) {
-      docker image inspect $i *> $null
-      if ($LASTEXITCODE -ne 0) { Echec "image $i indisponible (pas d'accès Internet ?)" }
+    $rc = 1
+    try {
+      $ErrorActionPreference = 'Continue'
+      docker pull $i
+      $rc = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $eapDocker
+    }
+    Write-Host "docker pull $i : code $rc"
+    if ($rc -ne 0) {
+      $rcInspect = 1
+      try {
+        $ErrorActionPreference = 'Continue'
+        docker image inspect $i *> $null
+        $rcInspect = $LASTEXITCODE
+      } finally {
+        $ErrorActionPreference = $eapDocker
+      }
+      Write-Host "docker image inspect $i : code $rcInspect"
+      if ($rcInspect -ne 0) { Echec "image $i indisponible (pas d'accès Internet ?) (code pull $rc, inspect $rcInspect)" }
       Write-Host "  $i : copie locale utilisée"
     }
   }
   Etape "Archive des images → $out\images.tar"
-  docker save -o "$out\images.tar" $imgBe $imgFe postgres:17 redis:7-alpine
-  if ($LASTEXITCODE -ne 0) { Echec "docker save" }
+  $rc = 1
+  try {
+    $ErrorActionPreference = 'Continue'
+    docker save -o "$out\images.tar" $imgBe $imgFe postgres:17 redis:7-alpine
+    $rc = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $eapDocker
+  }
+  if ($rc -ne 0) { Echec "docker save (code $rc)" }
+  Write-Host "docker save : code $rc"
   $h = (Get-FileHash "$out\images.tar" -Algorithm SHA256).Hash.ToLower()
   [IO.File]::WriteAllText((Join-Path (Resolve-Path $out) 'images.tar.sha256'), "$h  images.tar`n")
 }
@@ -103,8 +176,34 @@ Etape "Paquet de déploiement (scripts, compose, modèles .env, docs)"
 git archive --format=tar.gz -o "$out\deploiement.tar.gz" HEAD deployment docs/deployment docs/runbook-migrations.md database/init
 if ($LASTEXITCODE -ne 0) { Echec "git archive" }
 
-$idBe = (docker image inspect $imgBe --format '{{.Id}}').Trim()
-$idFe = (docker image inspect $imgFe --format '{{.Id}}').Trim()
+$idBeRaw = $null
+$rc = 1
+try {
+  $ErrorActionPreference = 'Continue'
+  $idBeRaw = docker image inspect $imgBe --format '{{.Id}}'
+  $rc = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $eapDocker
+}
+if ($rc -ne 0 -or $null -eq $idBeRaw -or [string]::IsNullOrWhiteSpace([string]$idBeRaw)) {
+  Echec "inspect de l'image backend (code $rc)"
+}
+Write-Host "docker image inspect backend : code $rc"
+$idBe = ([string]$idBeRaw).Trim()
+$idFeRaw = $null
+$rc = 1
+try {
+  $ErrorActionPreference = 'Continue'
+  $idFeRaw = docker image inspect $imgFe --format '{{.Id}}'
+  $rc = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $eapDocker
+}
+if ($rc -ne 0 -or $null -eq $idFeRaw -or [string]::IsNullOrWhiteSpace([string]$idFeRaw)) {
+  Echec "inspect de l'image frontend (code $rc)"
+}
+Write-Host "docker image inspect frontend : code $rc"
+$idFe = ([string]$idFeRaw).Trim()
 $manifest = [ordered]@{
   version = $Version; commit = $sha; branche = $branche
   date = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')

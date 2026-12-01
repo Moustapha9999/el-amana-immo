@@ -109,12 +109,21 @@ def test_append_only_no_delete_in_control_and_import_services():
 
 def test_engine_runner_untouched_a_valider_policy():
     runner = _src("services/reporting_bcm_sm/engine/runner.py")
-    assert "A_VALIDER" in runner or "ACTIVE" in runner
+    assert 'campaign.status = "CALCULEE"' in runner
+    assert "lifecycle_status" not in runner
+    assert "is_active_in_run=False" in runner
+    assert '"can_finalize_regulatory": False' in runner
     assert "2873223" not in runner or "historical" in runner.lower()
     ctrl_src = _src("services/reporting_bcm_sm/control_service.py")
-    assert "A_VALIDER" in ctrl_src
+    assert 'r.lifecycle_status == "A_VALIDER"' in ctrl_src
+    assert 'r.lifecycle_status == "ACTIVE"' in ctrl_src
+    d01 = ctrl_src.split('code="D01_MAPPING"', 1)[1].split('code="D02_ECART"', 1)[0]
+    assert 'severity="BLOCKING"' in d01
+    assert "Aucune activation automatique." in d01
     assert "lifecycle_status =" not in ctrl_src.replace("lifecycle_status ==", "")
     assert "db.execute" not in ctrl_src or "select(" in ctrl_src
+    camp = _src("services/reporting_bcm_sm/campaign_service.py")
+    assert "lifecycle_status" not in camp
 
 
 def test_eight_parameters_still_the_catalog():
